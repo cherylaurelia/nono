@@ -1052,8 +1052,7 @@
         "ca_lifecycle": {
           "type": "string",
           "enum": ["session", "trusted"],
-          "default": "session",
-          "description": "CA lifecycle. session uses a per-run CA exposed through trust-bundle env vars. trusted reuses a CA trusted in the macOS user trust store."
+          "description": "CA lifecycle. session uses a per-run CA exposed through trust-bundle env vars. trusted reuses a CA trusted in the macOS user trust store. When omitted, nono uses session, or trusted if --trust-proxy-ca is passed on macOS; an explicit session conflicts with --trust-proxy-ca."
         },
         "ca_validity": {
           "type": "string",

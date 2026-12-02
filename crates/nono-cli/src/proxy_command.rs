@@ -1020,6 +1020,58 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn profile_tls_intercept_without_lifecycle_honors_trust_proxy_ca_flag() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _env = cleared_env();
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let profile_path = dir.path().join("env-vars-only.json");
+        std::fs::write(
+            &profile_path,
+            r#"{
+                "meta": { "name": "env-vars-only" },
+                "network": { "tls_intercept": { "ca_env_vars": ["EXTRA_CA_BUNDLE"] } }
+            }"#,
+        )
+        .expect("write profile");
+
+        let args = parse_args(&[
+            "--profile",
+            profile_path.to_str().expect("valid utf8"),
+            "--trust-proxy-ca",
+        ]);
+        let opts = build_launch_options(&args).expect("omitted lifecycle accepts the flag");
+        let tls = opts.tls_intercept.expect("flag must produce an intent");
+        assert!(tls.trust_proxy_ca);
+        assert_eq!(tls.ca_env_vars, vec!["EXTRA_CA_BUNDLE".to_string()]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn profile_tls_intercept_explicit_session_rejects_trust_proxy_ca_flag() {
+        let _lock = ENV_LOCK.lock().expect("env lock");
+        let _env = cleared_env();
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let profile_path = dir.path().join("session.json");
+        std::fs::write(
+            &profile_path,
+            r#"{
+                "meta": { "name": "session-test" },
+                "network": { "tls_intercept": { "ca_lifecycle": "session" } }
+            }"#,
+        )
+        .expect("write profile");
+
+        let args = parse_args(&[
+            "--profile",
+            profile_path.to_str().expect("valid utf8"),
+            "--trust-proxy-ca",
+        ]);
+        let err = build_launch_options(&args).expect_err("explicit session conflicts");
+        assert!(matches!(err, NonoError::ConfigParse(_)), "got {err:?}");
+    }
+
+    #[test]
     fn profile_tls_intercept_session_default_leaves_trust_off() {
         let _lock = ENV_LOCK.lock().expect("env lock");
         let _env = cleared_env();

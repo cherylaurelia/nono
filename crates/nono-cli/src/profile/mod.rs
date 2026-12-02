@@ -2100,8 +2100,8 @@ pub struct NetworkConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsInterceptConfig {
-    #[serde(default)]
-    pub ca_lifecycle: TlsCaLifecycle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_lifecycle: Option<TlsCaLifecycle>,
     #[serde(default)]
     pub ca_validity: Option<String>,
     #[serde(default)]
@@ -5176,13 +5176,49 @@ mod tests {
             .network
             .tls_intercept
             .expect("tls_intercept should parse");
-        assert_eq!(tls.ca_lifecycle, TlsCaLifecycle::Trusted);
+        assert_eq!(tls.ca_lifecycle, Some(TlsCaLifecycle::Trusted));
         assert_eq!(tls.ca_validity.as_deref(), Some("24h"));
         assert_eq!(tls.leaf_validity.as_deref(), Some("15m"));
         assert_eq!(
             parse_tls_duration("test", tls.leaf_validity.as_deref().unwrap_or_default()).unwrap(),
             std::time::Duration::from_secs(15 * 60)
         );
+    }
+
+    #[test]
+    fn test_network_tls_intercept_omitted_ca_lifecycle_is_unset() {
+        let json = br#"{
+            "meta": {"name": "t"},
+            "network": {"tls_intercept": {"ca_env_vars": ["EXTRA_CA_BUNDLE"]}}
+        }"#;
+        let profile = parse_profile_bytes(json).expect("parse");
+        let tls = profile.network.tls_intercept.expect("tls_intercept");
+        assert_eq!(tls.ca_lifecycle, None);
+        let serialized = serde_json::to_value(&tls).expect("serialize");
+        assert!(serialized.get("ca_lifecycle").is_none(), "{serialized}");
+    }
+
+    fn tls_profile(tls_json: &str) -> Profile {
+        let json =
+            format!(r#"{{"meta": {{"name": "t"}}, "network": {{"tls_intercept": {tls_json}}}}}"#);
+        parse_profile_bytes(json.as_bytes()).expect("parse")
+    }
+
+    #[test]
+    fn test_merge_profiles_child_tls_block_replaces_base_block() {
+        for base_lifecycle in ["session", "trusted"] {
+            let base = tls_profile(&format!(
+                r#"{{"ca_lifecycle": "{base_lifecycle}", "ca_env_vars": ["BASE_CA"]}}"#
+            ));
+            let child = tls_profile(r#"{"ca_env_vars": ["CHILD_CA"]}"#);
+
+            let tls = merge_profiles(base, child)
+                .network
+                .tls_intercept
+                .expect("tls_intercept");
+            assert_eq!(tls.ca_lifecycle, None, "base {base_lifecycle}");
+            assert_eq!(tls.ca_env_vars, vec!["CHILD_CA"]);
+        }
     }
 
     #[test]

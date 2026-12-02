@@ -556,6 +556,8 @@ The CA is persisted in macOS Keychain and shared across sessions. It regenerates
 This flag has no effect without `--credential` (or another TLS-intercepting route). If no credential routes are configured, nono warns and skips CA generation.
 </Note>
 
+A profile can request the same with `network.tls_intercept.ca_lifecycle: "trusted"`. If the profile omits `ca_lifecycle`, `--trust-proxy-ca` selects the trusted CA; an explicit `"session"` conflicts with the flag and is rejected.
+
 Environment variable: `NONO_TRUST_PROXY_CA=1`
 
 #### `--proxy-ca-validity`

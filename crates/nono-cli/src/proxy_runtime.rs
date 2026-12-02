@@ -1723,12 +1723,12 @@ pub(crate) fn resolve_tls_intercept_options(
 ) -> Result<ResolvedTlsInterceptOptions> {
     #[cfg(target_os = "macos")]
     let profile_trusted = profile_tls
-        .map(|tls| matches!(tls.ca_lifecycle, crate::profile::TlsCaLifecycle::Trusted))
+        .map(|tls| tls.ca_lifecycle == Some(crate::profile::TlsCaLifecycle::Trusted))
         .unwrap_or(false);
     #[cfg(target_os = "macos")]
     if trust_proxy_ca
         && let Some(tls) = profile_tls
-        && tls.ca_lifecycle == crate::profile::TlsCaLifecycle::Session
+        && tls.ca_lifecycle == Some(crate::profile::TlsCaLifecycle::Session)
     {
         return Err(NonoError::ConfigParse(
             "profile requests network.tls_intercept.ca_lifecycle=session but \
@@ -1738,7 +1738,7 @@ pub(crate) fn resolve_tls_intercept_options(
     }
     #[cfg(not(target_os = "macos"))]
     if let Some(tls) = profile_tls
-        && tls.ca_lifecycle == crate::profile::TlsCaLifecycle::Trusted
+        && tls.ca_lifecycle == Some(crate::profile::TlsCaLifecycle::Trusted)
     {
         return Err(NonoError::ConfigParse(
             "network.tls_intercept.ca_lifecycle=trusted is currently only supported on macOS"
@@ -6938,5 +6938,82 @@ mod tests {
         }
 
         result
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tls_options_missing_lifecycle_with_flag_resolves_to_trusted() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_env_vars": ["EXTRA_CA_BUNDLE"]}"#,
+        )
+        .expect("parse tls_intercept");
+        let opts = resolve_tls_intercept_options(true, None, Some(&tls)).expect("flag allowed");
+        assert!(opts.trust_proxy_ca);
+        assert_eq!(opts.ca_env_vars, vec!["EXTRA_CA_BUNDLE".to_string()]);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tls_options_missing_lifecycle_without_flag_stays_session() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_env_vars": ["EXTRA_CA_BUNDLE"]}"#,
+        )
+        .expect("parse tls_intercept");
+        let opts = resolve_tls_intercept_options(false, None, Some(&tls)).expect("resolves");
+        assert!(!opts.trust_proxy_ca);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tls_options_explicit_session_with_flag_is_rejected() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_lifecycle": "session"}"#,
+        )
+        .expect("parse tls_intercept");
+        let err = resolve_tls_intercept_options(true, None, Some(&tls))
+            .err()
+            .expect("explicit session conflicts with the flag");
+        assert!(
+            err.to_string().contains("ca_lifecycle=session"),
+            "got {err}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn tls_options_explicit_trusted_without_flag_resolves_to_trusted() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_lifecycle": "trusted"}"#,
+        )
+        .expect("parse tls_intercept");
+        let opts = resolve_tls_intercept_options(false, None, Some(&tls)).expect("resolves");
+        assert!(opts.trust_proxy_ca);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn tls_options_missing_lifecycle_with_flag_is_accepted_off_macos() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_env_vars": ["EXTRA_CA_BUNDLE"]}"#,
+        )
+        .expect("parse tls_intercept");
+        let opts = resolve_tls_intercept_options(true, None, Some(&tls)).expect("flag ignored");
+        assert_eq!(opts.ca_env_vars, vec!["EXTRA_CA_BUNDLE".to_string()]);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn tls_options_explicit_trusted_is_rejected_off_macos() {
+        let tls = serde_json::from_str::<crate::profile::TlsInterceptConfig>(
+            r#"{"ca_lifecycle": "trusted"}"#,
+        )
+        .expect("parse tls_intercept");
+        let err = resolve_tls_intercept_options(false, None, Some(&tls))
+            .err()
+            .expect("trusted is macOS-only");
+        assert!(
+            err.to_string().contains("only supported on macOS"),
+            "got {err}"
+        );
     }
 }
