@@ -4446,7 +4446,15 @@ fn merge_profiles(base: Profile, child: Profile) -> Profile {
                 merged.extend(child.network.custom_credentials);
                 merged
             },
-            tls_intercept: child.network.tls_intercept.or(base.network.tls_intercept),
+            tls_intercept: match (base.network.tls_intercept, child.network.tls_intercept) {
+                (Some(base_tls), Some(child_tls)) => Some(TlsInterceptConfig {
+                    ca_lifecycle: child_tls.ca_lifecycle.or(base_tls.ca_lifecycle),
+                    ca_validity: child_tls.ca_validity.or(base_tls.ca_validity),
+                    leaf_validity: child_tls.leaf_validity.or(base_tls.leaf_validity),
+                    ca_env_vars: dedup_append(&base_tls.ca_env_vars, &child_tls.ca_env_vars),
+                }),
+                (base_tls, child_tls) => child_tls.or(base_tls),
+            },
             // Child overrides base upstream proxy; if child has None, inherit base
             upstream_proxy: child.network.upstream_proxy.or(base.network.upstream_proxy),
             upstream_bypass: dedup_append(
@@ -5205,20 +5213,117 @@ mod tests {
     }
 
     #[test]
-    fn test_merge_profiles_child_tls_block_replaces_base_block() {
-        for base_lifecycle in ["session", "trusted"] {
-            let base = tls_profile(&format!(
-                r#"{{"ca_lifecycle": "{base_lifecycle}", "ca_env_vars": ["BASE_CA"]}}"#
-            ));
-            let child = tls_profile(r#"{"ca_env_vars": ["CHILD_CA"]}"#);
+    fn test_merge_profiles_tls_intercept_merges_fieldwise() {
+        let base = tls_profile(
+            r#"{"ca_lifecycle": "session", "ca_validity": "1d", "ca_env_vars": ["A", "B"]}"#,
+        );
+        let child = tls_profile(r#"{"leaf_validity": "15m", "ca_env_vars": ["B", "C"]}"#);
 
-            let tls = merge_profiles(base, child)
+        let tls = merge_profiles(base, child)
+            .network
+            .tls_intercept
+            .expect("tls_intercept");
+        assert_eq!(tls.ca_lifecycle, Some(TlsCaLifecycle::Session));
+        assert_eq!(tls.ca_validity.as_deref(), Some("1d"));
+        assert_eq!(tls.leaf_validity.as_deref(), Some("15m"));
+        assert_eq!(tls.ca_env_vars, vec!["A", "B", "C"]);
+    }
+
+    #[test]
+    fn test_merge_profiles_tls_intercept_child_fields_win() {
+        let base = tls_profile(r#"{"ca_lifecycle": "session", "ca_validity": "1d"}"#);
+        let child = tls_profile(r#"{"ca_lifecycle": "trusted", "ca_validity": "2d"}"#);
+
+        let tls = merge_profiles(base, child)
+            .network
+            .tls_intercept
+            .expect("tls_intercept");
+        assert_eq!(tls.ca_lifecycle, Some(TlsCaLifecycle::Trusted));
+        assert_eq!(tls.ca_validity.as_deref(), Some("2d"));
+    }
+
+    #[test]
+    fn test_merge_profiles_tls_intercept_one_sided_block_is_kept() {
+        let with_block = || tls_profile(r#"{"ca_env_vars": ["A"]}"#);
+        let without_block = || tls_profile("null");
+
+        let from_base = merge_profiles(with_block(), without_block());
+        assert_eq!(
+            from_base
                 .network
                 .tls_intercept
-                .expect("tls_intercept");
-            assert_eq!(tls.ca_lifecycle, None, "base {base_lifecycle}");
-            assert_eq!(tls.ca_env_vars, vec!["CHILD_CA"]);
-        }
+                .expect("base block")
+                .ca_env_vars,
+            vec!["A"]
+        );
+        let from_child = merge_profiles(without_block(), with_block());
+        assert_eq!(
+            from_child
+                .network
+                .tls_intercept
+                .expect("child block")
+                .ca_env_vars,
+            vec!["A"]
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_merge_profiles_tls_intercept_base_session_still_rejects_trust_proxy_ca() {
+        let base = tls_profile(r#"{"ca_lifecycle": "session"}"#);
+        let child = tls_profile(r#"{"ca_env_vars": ["EXTRA_CA_BUNDLE"]}"#);
+
+        let tls = merge_profiles(base, child)
+            .network
+            .tls_intercept
+            .expect("tls_intercept");
+        let err = crate::proxy_runtime::resolve_tls_intercept_options(true, None, Some(&tls))
+            .err()
+            .expect("inherited explicit session conflicts with the flag");
+        assert!(
+            err.to_string().contains("ca_lifecycle=session"),
+            "got {err}"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_merge_profiles_tls_intercept_base_trusted_survives_child_block() {
+        let base = tls_profile(r#"{"ca_lifecycle": "trusted"}"#);
+        let child = tls_profile(r#"{"ca_env_vars": ["EXTRA_CA_BUNDLE"]}"#);
+
+        let tls = merge_profiles(base, child)
+            .network
+            .tls_intercept
+            .expect("tls_intercept");
+        let opts = crate::proxy_runtime::resolve_tls_intercept_options(false, None, Some(&tls))
+            .expect("resolves");
+        assert!(opts.trust_proxy_ca, "inherited trusted must still apply");
+    }
+
+    #[test]
+    fn platform_override_tls_intercept_keeps_base_fields() {
+        let current_os = crate::platform::current_os_name();
+        let json = format!(
+            r#"{{
+                "meta": {{"name": "t"}},
+                "network": {{"tls_intercept": {{"ca_env_vars": ["EXTRA_CA_BUNDLE"], "ca_validity": "1d"}}}},
+                "platform_overrides": {{
+                    "{current_os}": {{
+                        "network": {{"tls_intercept": {{"ca_lifecycle": "trusted"}}}}
+                    }}
+                }}
+            }}"#
+        );
+        let profile: Profile = serde_json::from_str(&json).expect("parse");
+        let tls = finalize_profile(profile)
+            .expect("finalize")
+            .network
+            .tls_intercept
+            .expect("tls_intercept");
+        assert_eq!(tls.ca_lifecycle, Some(TlsCaLifecycle::Trusted));
+        assert_eq!(tls.ca_env_vars, vec!["EXTRA_CA_BUNDLE"]);
+        assert_eq!(tls.ca_validity.as_deref(), Some("1d"));
     }
 
     #[test]
